@@ -3,7 +3,14 @@
 from typing import List, Optional, Tuple
 import numpy as np
 import pinocchio as pin
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+from figaroh.tools.friction import (
+    DEFAULT_FRICTION_MODE,
+    friction_basis,
+    friction_blocks,
+    friction_settings,
+)
 
 
 __all__ = [
@@ -29,16 +36,22 @@ class RegressorConfig:
     is_external_wrench: bool = False
     force_torque: Optional[List[str]] = None
     additional_columns: int = 0
+    # Friction basis (figaroh.tools.friction); widths are per active joint,
+    # in the order of identif_config["act_idxv"].
+    friction_mode: str = DEFAULT_FRICTION_MODE
+    friction_epsilon: Optional[np.ndarray] = field(default=None, repr=False)
+    friction_v_s: Optional[np.ndarray] = field(default=None, repr=False)
 
     def extra_blocks(self) -> List[str]:
         """Enabled per-joint extra parameter blocks, in column order.
 
         The order matches ``add_standard_additional_parameters``:
-        viscous friction, static friction, actuator inertia, joint offset.
+        viscous friction, Coulomb ("static") friction, [Stribeck friction,]
+        actuator inertia, joint offset.
         """
         blocks = []
         if self.has_friction:
-            blocks += ["fv", "fs"]
+            blocks += list(friction_blocks(self.friction_mode))
         if self.has_actuator_inertia:
             blocks.append("ia")
         if self.has_joint_offset:
@@ -62,6 +75,23 @@ class RegressorBuilder:
             name: k for k, name in enumerate(self.config.extra_blocks())
         }
         self._n_extra_columns = len(self._extra_block_index)
+
+    def _friction_columns(self, v: float, joint_pos: int) -> dict:
+        """Friction regressor entries of one joint (``joint_pos``: index in
+        ``act_idxv``, which orders the per-joint widths)."""
+
+        def width(w):
+            if w is None:
+                return None
+            w = np.asarray(w, dtype=float)
+            return w if w.ndim == 0 else w[joint_pos]
+
+        return friction_basis(
+            v,
+            self.config.friction_mode,
+            width(self.config.friction_epsilon),
+            width(self.config.friction_v_s),
+        )
 
     def _extra_col(self, block: str, n: int, j: int) -> int:
         """Column of extra parameter ``block`` for joint ``j`` (n per block)."""
@@ -175,10 +205,11 @@ class RegressorBuilder:
 
             if j in identif_config["act_idxv"]:
                 if self.config.has_friction:
-                    W[base_idx, self._extra_col("fv", self.nv, j)] = V[sample_idx, j]
-                    W[base_idx, self._extra_col("fs", self.nv, j)] = np.sign(
-                        V[sample_idx, j]
+                    cols = self._friction_columns(
+                        V[sample_idx, j], list(identif_config["act_idxv"]).index(j)
                     )
+                    for block, value in cols.items():
+                        W[base_idx, self._extra_col(block, self.nv, j)] = value
 
                 if self.config.has_actuator_inertia:
                     W[base_idx, self._extra_col("ia", self.nv, j)] = A[sample_idx, j]
@@ -209,10 +240,11 @@ class RegressorBuilder:
 
             if identif_config and j in identif_config["act_idxv"]:
                 if self.config.has_friction:
-                    W[base_idx, self._extra_col("fv", nb_bodies, j)] = V[sample_idx, j]
-                    W[base_idx, self._extra_col("fs", nb_bodies, j)] = np.sign(
-                        V[sample_idx, j]
+                    cols = self._friction_columns(
+                        V[sample_idx, j], list(identif_config["act_idxv"]).index(j)
                     )
+                    for block, value in cols.items():
+                        W[base_idx, self._extra_col(block, nb_bodies, j)] = value
 
                 if self.config.has_actuator_inertia:
                     W[base_idx, self._extra_col("ia", nb_bodies, j)] = A[sample_idx, j]
@@ -254,10 +286,16 @@ class RegressorBuilder:
 # Backward compatibility functions
 def build_regressor_basic(robot, q, v, a, identif_config, tau=None):
     """Legacy function for backward compatibility."""
+    friction = friction_settings(identif_config)
     # Calculate additional columns based on enabled options
     additional_columns = sum(
         [
-            2 if identif_config.get("has_friction", False) else 0,  # fv and fs
+            # fv and fs (and fst for smooth_stribeck)
+            (
+                len(friction_blocks(friction["type"]))
+                if identif_config.get("has_friction", False)
+                else 0
+            ),
             1 if identif_config.get("has_actuator_inertia", False) else 0,  # ia
             1 if identif_config.get("has_joint_offset", False) else 0,  # offset
         ]
@@ -271,6 +309,9 @@ def build_regressor_basic(robot, q, v, a, identif_config, tau=None):
         is_external_wrench=identif_config.get("is_external_wrench", False),
         force_torque=identif_config.get("force_torque", None),
         additional_columns=additional_columns,
+        friction_mode=friction["type"],
+        friction_epsilon=friction["epsilon"],
+        friction_v_s=friction["v_s"],
     )
 
     builder = RegressorBuilder(robot, config)

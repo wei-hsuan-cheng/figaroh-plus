@@ -25,6 +25,7 @@ This module handles parameter extraction, reordering, and management including:
 
 import logging
 import numpy as np
+from figaroh.tools.friction import friction_mode
 
 # Setup logger for this module
 logger = logging.getLogger(__name__)
@@ -104,6 +105,15 @@ def add_standard_additional_parameters(model, identif_config):
             "description": "static friction",
         },
         {
+            # smooth_stribeck only: low-speed excess amplitude
+            "name": "fst",
+            "enabled_key": "has_friction",
+            "values_key": "fst",
+            "default": 0.0,
+            "description": "Stribeck friction",
+            "friction_modes": ("smooth_stribeck",),
+        },
+        {
             "name": "Ia",
             "enabled_key": "has_actuator_inertia",
             "values_key": "Ia",
@@ -123,6 +133,9 @@ def add_standard_additional_parameters(model, identif_config):
         # Disabled blocks get no columns in the regressor, so they get no
         # keys here either; keys and regressor columns must line up.
         if not identif_config.get(param_def["enabled_key"], False):
+            continue
+        modes = param_def.get("friction_modes")
+        if modes is not None and friction_mode(identif_config) not in modes:
             continue
         for link_idx, jname in enumerate(model.names[1:]):  # Skip world link
             param_name = f"{param_def['name']}_{jname}"

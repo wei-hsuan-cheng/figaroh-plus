@@ -155,6 +155,10 @@ def requested_stage(identif) -> str:
     return str(cfg.get("select_stage") or DEFAULT_STAGE)
 
 
+# Friction and actuator-inertia amplitudes (``nonnegative_extras``)
+NONNEGATIVE_EXTRA_PREFIXES = ("fv_", "fs_", "fst_", "Ia_")
+
+
 def physical_fit_config(identif) -> Dict[str, Any]:
     """The ``physical_fit`` settings with every key present.
 
@@ -369,6 +373,14 @@ def run_physical_fit(identif) -> Dict[str, Any]:
             policy=pf.PhysicalPolicy(
                 mass_min=float(cfg["mass_min"]),
                 prior_weight=float(cfg["prior_weight"]),
+                mass_ratio_bounds=(
+                    tuple(cfg["mass_ratio_bounds"])
+                    if cfg["mass_ratio_bounds"] is not None
+                    else None
+                ),
+                nonnegative_prefixes=(
+                    NONNEGATIVE_EXTRA_PREFIXES if cfg["nonnegative_extras"] else ()
+                ),
             ),
             row_weight=getattr(identif, "_wls_row_weight", None),
         )

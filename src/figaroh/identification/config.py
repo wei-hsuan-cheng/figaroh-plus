@@ -26,6 +26,10 @@ This module handles all configuration-related functionality including:
 import dataclasses
 import logging
 
+import numpy as np
+
+from figaroh.tools.friction import friction_model_from_config
+
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
@@ -125,6 +129,11 @@ PHYSICAL_FIT_DEFAULTS = {
     "prior_weight": 1e-6,
     "max_seconds": None,
     "log_cholesky": None,
+    # Lower-bound the friction (fv_, fs_, fst_) and actuator-inertia (Ia_)
+    # amplitudes at zero in the direct fit; offsets stay signed.
+    "nonnegative_extras": False,
+    # [lo, hi]: every link mass within lo..hi times its nominal (prior) mass
+    "mass_ratio_bounds": None,
 }
 
 
@@ -151,6 +160,30 @@ def check_physical_fit_config(cfg):
             f"choose one of {PHYSICAL_FIT_METHODS}"
         )
     cfg["method"] = method
+    if not isinstance(cfg.get("nonnegative_extras", False), bool):
+        raise ValueError("physical_fit.nonnegative_extras must be true or false")
+    bounds = cfg.get("mass_ratio_bounds")
+    if bounds is not None:
+        try:
+            lo, hi = (float(x) for x in bounds)
+        except (TypeError, ValueError):
+            raise ValueError(
+                "physical_fit.mass_ratio_bounds must be [lo, hi]"
+            ) from None
+        if not (0.0 < lo <= 1.0 <= hi and np.isfinite(hi)):
+            raise ValueError(
+                "physical_fit.mass_ratio_bounds needs 0 < lo <= 1 <= hi < inf, "
+                f"got {bounds}"
+            )
+        if method != "direct":
+            raise ValueError(
+                "physical_fit.mass_ratio_bounds is only supported with method 'direct'"
+            )
+        cfg["mass_ratio_bounds"] = [lo, hi]
+    if cfg.get("nonnegative_extras") and method != "direct":
+        raise ValueError(
+            "physical_fit.nonnegative_extras is only supported with method 'direct'"
+        )
     lc = cfg.get("log_cholesky")
     if lc is not None and not isinstance(lc, dict):
         raise ValueError("physical_fit.log_cholesky must be a mapping")
@@ -337,6 +370,12 @@ def _extract_problem_config(identif_config, problem):
     )
     identif_config["has_joint_offset"] = model_components.get("joint_offset", True)
 
+    # Friction basis (default: sign Coulomb + viscous); widths per active joint
+    n_active = len(identif_config.get("active_joints") or []) or None
+    identif_config["friction_model"] = friction_model_from_config(
+        problem.get("friction_model"), n_active
+    )
+
     # Solver: weighted least squares refinement (see BaseIdentification.solve)
     identif_config["wls"] = problem.get("wls", False)
 
@@ -362,6 +401,7 @@ def _extract_mechanical_params(identif_config, mechanics):
     friction_coeffs = mechanics.get("friction_coefficients", {})
     identif_config["fv"] = friction_coeffs.get("viscous", [])
     identif_config["fs"] = friction_coeffs.get("static", [])
+    identif_config["fst"] = friction_coeffs.get("stribeck", [])
 
     # Actuator inertias and joint offsets
     identif_config["Ia"] = mechanics.get("actuator_inertias", [])

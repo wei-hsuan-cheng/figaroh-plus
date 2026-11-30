@@ -117,6 +117,9 @@ class PhysicalPolicy:
     feas_tol: float = -1e-8
     base_rel_tol: float = 1e-6
     prior_weight: float = 1e-6
+    # Parameter-name prefixes lower-bounded at zero (e.g. friction and
+    # actuator inertia: ("fv_", "fs_", "fst_", "Ia_")); empty: unbounded.
+    nonnegative_prefixes: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -511,6 +514,11 @@ def _solve_core(
                 ]
             )
             prob.add_constraint((P - s * I4 if s is not None else P) >> 0)
+
+        if bounds and p.policy.nonnegative_prefixes:
+            for i, name in enumerate(p.params_std):
+                if name.startswith(tuple(p.policy.nonnegative_prefixes)):
+                    prob.add_constraint(theta[i] >= 0)
 
         Mz = pc.Constant("M", p.M_full) * theta - pc.Constant(
             "phi", p.phi_ols.reshape(-1, 1)
